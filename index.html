@@ -523,6 +523,18 @@ header{border-bottom:1px solid var(--border);padding:0 2rem;display:flex;align-i
 .award-dark .award-champ{color:#bbb;}
 .award-dark .award-vacant{color:#555;}
 .award-dark .award-stat{color:var(--muted);border-color:var(--border);}
+/* Red — Stone Cold */
+.award-red{background:var(--surface-red);border:1px solid var(--border-red);}
+.award-red .award-title{color:var(--red);}
+.award-red .award-champ{color:var(--red);}
+.award-red .award-vacant{color:var(--red);}
+.award-red .award-stat{color:var(--red);border-color:var(--border-red);}
+/* Blue — Shawn Michaels */
+.award-blue{background:rgba(56,132,255,.08);border:1px solid rgba(56,132,255,.35);}
+.award-blue .award-title{color:#5b9dff;}
+.award-blue .award-champ{color:#5b9dff;}
+.award-blue .award-vacant{color:#5b9dff;}
+.award-blue .award-stat{color:#5b9dff;border-color:rgba(56,132,255,.35);}
 @media(max-width:640px){
   .awards-grid{grid-template-columns:1fr 1fr;gap:.7rem;}
   .award-card{padding:.9rem 1rem;}
@@ -2458,114 +2470,53 @@ function impliedProbToOdds(prob){
   return prob > 0.5 ? -Math.round((prob/(1-prob))*100) : Math.round(((1-prob)/prob)*100);
 }
 
-// ── Gambler Score ───────────────────────────────────────
-// A single composite "who's the best gambler" ranking, built from five ingredients:
-//   • Win rate (30%) — the Wilson lower bound (95% CI) instead of the raw percentage,
-//     so a 2-for-2 record doesn't outrank a proven 30-for-50 just because the raw % is
-//     higher; it's pulled toward 0 until there's enough sample size to trust it.
-//   • Risk (10%) — how much of an underdog someone's bets are ON AVERAGE (via the same
-//     implied-probability averaging the Standings "Avg Odds" fix uses), rewarding real
-//     risk-taking in bet SELECTION regardless of how any single bet turned out.
-//   • Difficulty (15%) — how hard the bets someone actually WON were to win, scaled
-//     continuously by implied probability (1 - implied%). A +300 win counts for a lot
-//     more than a +105 win instead of both just flipping the same binary "clutch"
-//     switch — hitting a true longshot is objectively harder than hitting a near-pick'em.
-//   • Pressure (15%) — how deep into the ladder someone's WINS land, on average (rung N
-//     of that ladder attempt's total rung count). The group's stake and elimination
-//     risk are highest near the end, so a late win carries more weight here.
-//   • Impact (30%) — how much a win grew the ladder's compounding stake (payout ÷
-//     wager, capped), weighted by how many rungs were still left after it to carry that
-//     growth forward. A big underdog hit on rung 1 funds every remaining rung's stake —
-//     that's worth far more to the team's overall success than the same payout on the
-//     final rung, which has nothing left to compound into. Pressure and Impact are
-//     deliberately opposite in WHEN they reward a win (late vs. early) because they're
-//     rewarding two different things: surviving the moment vs. building the pot — Impact
-//     is weighted the heaviest of the two since building the pot is what actually
-//     carries the whole team forward.
-// Risk, Difficulty, and Impact all include parlays using their combined odds/payout —
-// a parlay's combined odds ARE the real, correctly-compounded probability of every leg
-// hitting together (e.g. three -150 favorites parlayed is genuinely a ~+180 underdog
-// bet on the whole, even though no single leg was one), so they're exactly as valid a
-// difficulty/risk figure as a straight bet's, and the payout is exactly as real a
-// dollar amount for Impact.
-function wilsonLowerBound(wins, n, z=1.96){
-  if(n===0) return 0;
-  const phat = wins/n;
-  const denom = 1 + z*z/n;
-  const center = phat + z*z/(2*n);
-  const margin = z*Math.sqrt((phat*(1-phat)+z*z/(4*n))/n);
-  return Math.max(0, (center-margin)/denom);
-}
-// The internal 0-100 composite above rarely gets near either of its own extremes —
-// every component maxing out at once (perfect win rate, max risk, max difficulty, max
-// pressure, max impact) is essentially impossible in real betting — so mapping the raw
-// number onto a fixed scale just moved the same bunched-up cluster to different-looking
-// digits; everyone still landed in the same tier. Instead, stretch the GROUP's actual
-// spread to fill the whole 300-850 range: today's best performance reads near 850/Elite,
-// today's worst near 300/Degenerate, and everyone else lands in between based on how
-// they compare to each other right now. That means the number is relative, not a fixed
-// bar — it re-spreads itself next time anyone's stats change — but with a small group
-// that's the only way the scores actually separate instead of clumping in one tier.
-function scoreTier(norm){
-  const display = 300 + Math.round(norm*550);
-  if(norm>=0.8) return { display, label:'Elite',      cls:'pos' };
-  if(norm>=0.6) return { display, label:'Sharp',      cls:'pos' };
-  if(norm>=0.4) return { display, label:'Solid',      cls:'neu' };
-  if(norm>=0.2) return { display, label:'Developing', cls:'neu' };
-  return             { display, label:'Degenerate',  cls:'neg' };
-}
-function computeGamblerScores(){
+// ── Rating ────────────────────────────────────────────
+// Replaced the old single "Gambler Score" composite — it averaged every bet
+// someone ever placed into one number, so a single huge win (e.g. sealing a
+// $2k ladder) barely moved it: one data point diluted across a whole career,
+// and its "Impact" term even zeroed out any win on the ladder's final rung
+// by design. This instead works like a chess rating: it REPLAYS each
+// person's decided bets in the order they actually happened and nudges their
+// rating up or down right then, so a huge result visibly moves the number
+// the moment it happens instead of getting smoothed into a lifetime average.
+//   • Everyone starts at 1000.
+//   • Each decided bet moves the rating by K × stakeWeight × outcome, where:
+//     - outcome is (1 − implied win%) on a win, or −(implied win%) on a loss
+//       — beating long odds gains more, losing as a heavy favorite costs more.
+//     - stakeWeight is log2(1 + wager/$5) — a bigger bet moves the needle
+//       more, on a diminishing-returns curve so one bet can't dominate
+//       forever, but a $2,000 win still swings the rating far more than a
+//       $5 one (≈8.6× as much, not the same bump every time).
+//   • Parlays use their combined odds — the real, correctly-compounded
+//     probability of every leg hitting together.
+const RATING_BASE = 1000, RATING_K = 20;
+function computeRatings(){
   const curBets = window._state?.bets||[];
   const archive = window._state?.archive||[];
   const friends = window._state?.friends||[];
-  // Tag every bet with its rung position and that ladder attempt's total rung count
-  // BEFORE flattening across ladders — Pressure and Impact both need it.
-  const curGoal = GOAL_RUNGS();
-  const tagged = [
-    ...curBets.map((b,i)=>({...b, _rung:i+1, _rungTotal:curGoal})),
-    ...archive.flatMap(a=>(a.bets||[]).map((b,i)=>({...b, _rung:i+1, _rungTotal:(a.bets||[]).length})))
-  ];
-  return friends.map(f=>{
- const fb = tagged.filter(b=>b.person===f.name);
- const won = fb.filter(b=>b.status==='won');
- const lost = fb.filter(b=>b.status==='lost');
- const decided = won.length+lost.length;
- if(decided===0) return null;
-    // winRate (raw %) is what gets displayed — intuitive, matches the W-L record.
-    // winRateAdj (Wilson lower bound) is what the score actually uses, so a 1-for-1
-    // record can't outscore a proven 30-for-50 on sample size alone.
- const winRate = won.length/decided;
- const winRateAdj = wilsonLowerBound(won.length, decided);
+  // Oldest ladder first, bets within each ladder in rung order, current
+  // (still-open) ladder last — replaying in this order is what makes a
+  // rating a running history instead of a recomputed average.
+  const chronological = [
+    ...archive.flatMap(a=>a.bets||[]),
+    ...curBets,
+  ].filter(b=>b.status==='won'||b.status==='lost');
 
- const probArr = fb.map(b=>parseInt(b.odds)).filter(o=>!isNaN(o)&&o!==0).map(oddsToImpliedProb);
- const avgProb = probArr.length ? probArr.reduce((s,p)=>s+p,0)/probArr.length : 0.5;
- const risk = Math.min(1, Math.max(0, 1-avgProb));
+  const ratings = {};
+  friends.forEach(f=>{ ratings[f.name] = RATING_BASE; });
 
- const difficultyVals = won.map(b=>parseInt(b.odds)).filter(o=>!isNaN(o)&&o!==0).map(o=>1-oddsToImpliedProb(o));
- const difficulty = difficultyVals.length ? difficultyVals.reduce((s,v)=>s+v,0)/difficultyVals.length : 0;
+  chronological.forEach(b=>{
+ if(!(b.person in ratings)) ratings[b.person] = RATING_BASE;
+ const odds = parseInt(b.odds);
+ const p = !isNaN(odds) && odds!==0 ? oddsToImpliedProb(odds) : 0.5;
+ const amount = parseFloat(b.amount)||0;
+ const stakeWeight = Math.log2(1 + amount/5) || 0.01;
+ ratings[b.person] += b.status==='won' ? RATING_K*stakeWeight*(1-p) : -RATING_K*stakeWeight*p;
+  });
 
- const pressureVals = won.filter(b=>b._rungTotal>0).map(b=>b._rung/b._rungTotal);
- const pressure = pressureVals.length ? pressureVals.reduce((s,v)=>s+v,0)/pressureVals.length : 0;
-
- const impactVals = won.filter(b=>b._rungTotal>1).map(b=>{
- const amt = parseFloat(b.amount)||0, payout = parseFloat(b.payout)||0;
- const ratio = amt>0 ? Math.min(1, (payout/amt)/5) : 0; // cap at a 5x profit multiple
- const earliness = (b._rungTotal-b._rung)/(b._rungTotal-1); // 1 = rung 1, 0 = last rung
- return ratio*earliness;
-    });
- const impact = impactVals.length ? impactVals.reduce((s,v)=>s+v,0)/impactVals.length : 0;
-
- const score = Math.round(100*(0.30*winRateAdj + 0.10*risk + 0.15*difficulty + 0.15*pressure + 0.30*impact));
- return { name:f.name, score, winRate, risk, difficulty, pressure, impact, wins:won.length, losses:lost.length, decided };
-  }).filter(Boolean).sort((a,b)=>b.score-a.score)
-    .map((s,i,arr)=>{
-      // Stretch THIS group's score spread across the full display range (see note above).
- const scores = arr.map(x=>x.score);
- const lo = Math.min(...scores), hi = Math.max(...scores);
- const norm = hi>lo ? (s.score-lo)/(hi-lo) : 0.5;
- const tier = scoreTier(norm);
- return { ...s, display:tier.display, tierLabel:tier.label, tierCls:tier.cls };
-    });
+  return friends
+    .map(f=>({ name:f.name, rating: Math.round(ratings[f.name] ?? RATING_BASE) }))
+    .sort((a,b)=>b.rating-a.rating);
 }
 
 // ── Leaderboard ───────────────────────────────────────
@@ -2671,37 +2622,61 @@ function renderLeaderboard(){
       </div>`;
   }
 
-  // ── Gambler Score ────────────────────────────────────────────────
+  // ── $ Contributed + Rating ───────────────────────────────────────
   const gw = document.getElementById('gambler-wrap');
   if(gw){
- const gScores = computeGamblerScores();
- gw.innerHTML = !gScores.length ? '' : `
-      <div class="section-title" style="margin-bottom:.4rem">GAMBLER SCORE</div>
+ const contributed = [...stats].sort((a,b)=>b.net-a.net);
+ const ratings = computeRatings();
+ gw.innerHTML = `
+      <div class="section-title" style="margin-bottom:.4rem">$ CONTRIBUTED</div>
+      <div style="font-family:'DM Mono',monospace;font-size:.7rem;color:var(--muted);margin-bottom:.6rem;">
+        Lifetime profit each person has actually put on the board — total won minus total lost. No averaging, no formula.
+      </div>
+      <div class="standings-wrap" style="margin-bottom:2rem;">
+        <table class="standings-table">
+          <thead><tr><th>#</th><th>Name</th><th>Total Won</th><th>Total Lost</th><th>Net $</th></tr></thead>
+          <tbody>${contributed.map((s,i)=>{
+ const rankCls = i===0?'r1':i===1?'r2':i===2?'r3':'';
+ const netCls  = s.net>0?'pos':s.net<0?'neg':'neu';
+ const netSign = s.net>=0?'+':'';
+ return `<tr>
+              <td><span class="st-rank ${rankCls}">${i+1}</span></td>
+              <td><span class="st-name">${esc(s.name)}</span></td>
+              <td><span style="color:var(--green);font-weight:700">${fmt(s.totalWon)}</span></td>
+              <td><span style="color:${s.totalLost>0?'var(--red)':'var(--muted)'};">${s.totalLost>0?'-'+fmt(s.totalLost):'—'}</span></td>
+              <td><span class="st-net ${netCls}">${netSign}${fmt(s.net)}</span></td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table>
+      </div>
+
+      <div class="section-title" style="margin-bottom:.4rem">RATING</div>
       <div style="font-family:'DM Mono',monospace;font-size:.7rem;color:var(--muted);margin-bottom:.8rem;">
-        Win rate · risk-taking · how hard your wins were · how late (or how early and big) they landed — rolled into one number.
+        Starts everyone at 1000 and moves it right when a bet settles — a big win moves it a lot, right then, instead of getting averaged into a career-long number.
       </div>
       <details class="gs-formula">
         <summary>How it's calculated</summary>
         <div class="gs-formula-body">
-          <div class="gs-formula-row"><b>30% Win rate</b> — your win % (shown as-is), but the score itself uses a sample-size-adjusted version so a couple of lucky bets can't outrank someone with a long, proven track record.</div>
-          <div class="gs-formula-row"><b>10% Risk</b> — how much of an underdog your picks are on average (lower implied win% on the odds = bolder pick). Parlays count using their combined odds — stacking legs together is a real, harder bet, even if every leg on its own was a favorite.</div>
-          <div class="gs-formula-row"><b>15% Difficulty</b> — how hard the bets you actually WON were to win, scaled continuously by the odds (a +300 win counts for a lot more than a +105 win, not just "underdog = underdog").</div>
-          <div class="gs-formula-row"><b>15% Pressure</b> — how deep into the ladder your WINS land, on average. Winning the last rung, with everyone's money on the line, counts for a lot.</div>
-          <div class="gs-formula-row"><b>30% Impact</b> — how much a win grew the ladder's compounding stake (payout ÷ wager), weighted by how many rungs were left after it to carry that growth forward. A big underdog hit on rung 1 funds every remaining rung — worth more to the team than the same payout on the last rung, which has nothing left to compound into. Weighted the heaviest of the five — building the pot is what carries the whole team forward.</div>
-          <div class="gs-formula-row" style="margin-top:8px;color:var(--muted);">Score = round(100 × (0.30×Win + 0.10×Risk + 0.15×Difficulty + 0.15×Pressure + 0.30×Impact)). That number rarely gets near its own extremes, so it's then stretched to fill a 300-850 scale (like a credit score) relative to the group right now — today's best reads near 850/Elite, today's worst near 300/Degenerate — and labeled with a tier: <b>Degenerate / Developing / Solid / Sharp / Elite</b>. Because it's relative, your number can shift even if your own stats didn't, if someone else's did.</div>
+          <div class="gs-formula-row">Everyone starts at <b>${RATING_BASE}</b>. Every decided bet, replayed in the order it actually happened, nudges your rating:</div>
+          <div class="gs-formula-row">Win: <b>+${RATING_K} × stake weight × (1 − implied win%)</b> — beating long odds gains more.</div>
+          <div class="gs-formula-row">Loss: <b>−${RATING_K} × stake weight × implied win%</b> — losing as a heavy favorite costs more.</div>
+          <div class="gs-formula-row">Stake weight = <b>log2(1 + wager / $5)</b> — a bigger bet moves the needle more, on a diminishing-returns curve so one bet can't dominate forever — but a $2,000 win still swings the rating about 8.6× as much as a $5 one.</div>
+          <div class="gs-formula-row" style="margin-top:8px;color:var(--muted);">Parlays count using their combined odds — the real, correctly-compounded probability of every leg hitting together.</div>
         </div>
       </details>
       <div class="lb-grid" style="margin-bottom:2rem;">
- ${gScores.map((g,i)=>{
+ ${ratings.map((r,i)=>{
  const rankCls = i===0?'r1':i===1?'r2':i===2?'r3':'';
- return `<div class="lb-card ${g.tierCls}">
+ const cls = r.rating>RATING_BASE?'pos':r.rating<RATING_BASE?'neg':'neu';
+ const diff = r.rating-RATING_BASE;
+ const diffSign = diff>=0?'+':'';
+ return `<div class="lb-card ${cls}">
           <div class="lb-rank ${rankCls}">#${i+1}</div>
-          <div class="lb-name">${esc(g.name)}</div>
+          <div class="lb-name">${esc(r.name)}</div>
           <div class="lb-row">
-            <div class="lb-stat"><div class="lb-stat-lbl">Score</div><div class="lb-stat-val" style="font-size:2.1rem;">${g.display}</div></div>
+            <div class="lb-stat"><div class="lb-stat-lbl">Rating</div><div class="lb-stat-val" style="font-size:2.1rem;">${r.rating}</div></div>
           </div>
-          <div class="gs-tier ${g.tierCls}">${g.tierLabel}</div>
-          <div class="lb-rate">Win <b>${Math.round(g.winRate*100)}%</b> · Risk <b>${Math.round(g.risk*100)}%</b> · Difficulty <b>${Math.round(g.difficulty*100)}%</b> · Pressure <b>${Math.round(g.pressure*100)}%</b> · Impact <b>${Math.round(g.impact*100)}%</b></div>
+          <div class="gs-tier ${cls}">${diffSign}${diff} from start</div>
         </div>`;
         }).join('')}
       </div>`;
@@ -2798,6 +2773,24 @@ function renderLeaderboard(){
       .forEach(a=>{ const p=a.outcome.failedPerson; killMap[p]=(killMap[p]||0)+1; });
  const taker = Object.entries(killMap).sort((a,b)=>b[1]-a[1])[0]||null;
 
+    // 5. Stone Cold – single biggest win ever, by dollar payout (not an average)
+ const biggestWin = allBets.filter(b=>b.status==='won').reduce((best,b)=>{
+ const payout = parseFloat(b.payout)||0;
+ return (!best || payout>best.payout) ? {person:b.person, payout, desc:b.desc||'Bet'} : best;
+    }, null);
+
+    // 6. Shawn Michaels – most ladders personally sealed (the final winning rung)
+ const sealCount = {}, sealTotal = {};
+ archive.filter(a=>a.outcome?.result==='won').forEach(a=>{
+ const wonBets = (a.bets||[]).filter(b=>b.status==='won');
+ const last = wonBets[wonBets.length-1];
+ if(last?.person){
+ sealCount[last.person] = (sealCount[last.person]||0)+1;
+ sealTotal[last.person] = (sealTotal[last.person]||0)+(parseFloat(last.payout)||0);
+      }
+    });
+ const sealer = Object.entries(sealCount).sort((a,b)=>b[1]-a[1])[0]||null;
+
  function aCard(cls,icon,title,sub,name,stat){
  const body = name
         ? `<div class="award-champ">${esc(name)}</div>`
@@ -2829,6 +2822,14 @@ function renderLeaderboard(){
  ${aCard('award-dark','','Undertaker Title','"Rest in Peace, Ladder"',
  taker?.[0]||null,
  taker ? `${taker[1]} ladder kill${taker[1]!==1?'s':''}` : 'No ladder kills yet'
+        )}
+ ${aCard('award-red','','Stone Cold Title','"Austin 3:16 Says I Just Made Us Rich"',
+ biggestWin?.person,
+ biggestWin ? `${fmt(biggestWin.payout)} on ${biggestWin.desc}` : 'No wins yet'
+        )}
+ ${aCard('award-blue','','Shawn Michaels Title','"Mr. WrestleMania"',
+ sealer?.[0]||null,
+ sealer ? `${sealer[1]} ladder${sealer[1]!==1?'s':''} sealed · ${fmt(sealTotal[sealer[0]]||0)} total` : 'No ladders sealed yet'
         )}
       </div>`;
   }

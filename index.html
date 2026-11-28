@@ -2226,6 +2226,12 @@ function renderProgress(){
  const totalPayout = bets.filter(b=>b.status==='won').reduce((s,b)=>s+(parseFloat(b.payout)||0),0);
  document.getElementById('win-amount').textContent = fmt(totalPayout);
  document.getElementById('win-banner').classList.add('show');
+  } else if(wonCount < goal && winBannerShown){
+    // The ladder un-completed (e.g. a rung got added to the rotation after this
+    // one already "finished") — the banner was never designed to retract itself,
+    // so without this it stays stuck showing a stale "complete" total forever.
+ winBannerShown = false;
+ document.getElementById('win-banner').classList.remove('show');
   }
 }
 

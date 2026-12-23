@@ -460,6 +460,7 @@ header{border-bottom:1px solid var(--border);padding:0 2rem;display:flex;align-i
 .gs-tier.pos{background:var(--surface-green);color:var(--green);border:1px solid var(--border-green);}
 .gs-tier.neu{background:var(--surface2);color:var(--muted);border:1px solid var(--border);}
 .gs-tier.neg{background:var(--surface-red);color:var(--red);border:1px solid var(--border-red);}
+.chalk-kill-tag{margin-top:8px;padding:4px 9px;border-radius:7px;background:var(--surface-red);border:1px solid var(--border-red);color:var(--red);font-family:'DM Mono',monospace;font-size:.62rem;font-weight:700;}
 
 /* ── STANDINGS TABLE ── */
 .standings-wrap{background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;margin-bottom:1.5rem;}
@@ -535,6 +536,12 @@ header{border-bottom:1px solid var(--border);padding:0 2rem;display:flex;align-i
 .award-blue .award-champ{color:#5b9dff;}
 .award-blue .award-vacant{color:#5b9dff;}
 .award-blue .award-stat{color:#5b9dff;border-color:rgba(56,132,255,.35);}
+/* Orange — Goldberg */
+.award-orange{background:rgba(255,140,0,.08);border:1px solid rgba(255,140,0,.35);}
+.award-orange .award-title{color:#ff8c00;}
+.award-orange .award-champ{color:#ff8c00;}
+.award-orange .award-vacant{color:#ff8c00;}
+.award-orange .award-stat{color:#ff8c00;border-color:rgba(255,140,0,.35);}
 @media(max-width:640px){
   .awards-grid{grid-template-columns:1fr 1fr;gap:.7rem;}
   .award-card{padding:.9rem 1rem;}
@@ -2495,7 +2502,21 @@ function impliedProbToOdds(prob){
 //       $5 one (≈8.6× as much, not the same bump every time).
 //   • Parlays use their combined odds — the real, correctly-compounded
 //     probability of every leg hitting together.
+//   • A CHALK KILL — losing a bet laid at -300 or shorter (≥75% implied win
+//     probability) — costs an extra 50% on top of the usual loss penalty.
+//     Losing a bet you were expected to win three times out of four is a
+//     genuinely worse, more expensive outcome than an ordinary loss, not
+//     just a slightly-larger version of one, so it's penalized as such for
+//     everyone, not just whoever's done it most.
 const RATING_BASE = 1000, RATING_K = 20;
+const CHALK_THRESHOLD_PROB = 0.75; // -300 or shorter
+const CHALK_PENALTY_MULT = 1.5;
+function isChalkKill(b){
+  if(b.status!=='lost') return false;
+  const odds = parseInt(b.odds);
+  if(isNaN(odds)||odds===0) return false;
+  return oddsToImpliedProb(odds) >= CHALK_THRESHOLD_PROB;
+}
 function computeRatings(){
   const curBets = window._state?.bets||[];
   const archive = window._state?.archive||[];
@@ -2509,19 +2530,35 @@ function computeRatings(){
   ].filter(b=>b.status==='won'||b.status==='lost');
 
   const ratings = {};
-  friends.forEach(f=>{ ratings[f.name] = RATING_BASE; });
+  const chalkKills = {}, chalkKillCost = {};
+  friends.forEach(f=>{ ratings[f.name] = RATING_BASE; chalkKills[f.name] = 0; chalkKillCost[f.name] = 0; });
 
   chronological.forEach(b=>{
- if(!(b.person in ratings)) ratings[b.person] = RATING_BASE;
+ if(!(b.person in ratings)){ ratings[b.person] = RATING_BASE; chalkKills[b.person] = 0; chalkKillCost[b.person] = 0; }
  const odds = parseInt(b.odds);
  const p = !isNaN(odds) && odds!==0 ? oddsToImpliedProb(odds) : 0.5;
  const amount = parseFloat(b.amount)||0;
  const stakeWeight = Math.log2(1 + amount/5) || 0.01;
- ratings[b.person] += b.status==='won' ? RATING_K*stakeWeight*(1-p) : -RATING_K*stakeWeight*p;
+ if(b.status==='won'){
+ ratings[b.person] += RATING_K*stakeWeight*(1-p);
+      } else {
+ const chalk = isChalkKill(b);
+ const mult = chalk ? CHALK_PENALTY_MULT : 1;
+ ratings[b.person] -= RATING_K*stakeWeight*p*mult;
+ if(chalk){
+ chalkKills[b.person] = (chalkKills[b.person]||0) + 1;
+ chalkKillCost[b.person] = (chalkKillCost[b.person]||0) + amount;
+        }
+      }
   });
 
   return friends
-    .map(f=>({ name:f.name, rating: Math.round(ratings[f.name] ?? RATING_BASE) }))
+    .map(f=>({
+ name:f.name,
+ rating: Math.round(ratings[f.name] ?? RATING_BASE),
+ chalkKills: chalkKills[f.name]||0,
+ chalkKillCost: chalkKillCost[f.name]||0,
+    }))
     .sort((a,b)=>b.rating-a.rating);
 }
 
@@ -2667,6 +2704,7 @@ function renderLeaderboard(){
           <div class="gs-formula-row">Win: <b>+${RATING_K} × stake weight × (1 − implied win%)</b> — beating long odds gains more.</div>
           <div class="gs-formula-row">Loss: <b>−${RATING_K} × stake weight × implied win%</b> — losing as a heavy favorite costs more.</div>
           <div class="gs-formula-row">Stake weight = <b>log2(1 + wager / $5)</b> — a bigger bet moves the needle more, on a diminishing-returns curve so one bet can't dominate forever — but a $2,000 win still swings the rating about 8.6× as much as a $5 one.</div>
+          <div class="gs-formula-row"><b>Chalk Kill</b> — losing a bet laid at -300 or shorter (≥75% implied win%) costs an extra <b>${Math.round((CHALK_PENALTY_MULT-1)*100)}%</b> on top of the usual loss penalty. Applies to anyone, any time it happens — not a one-off callout.</div>
           <div class="gs-formula-row" style="margin-top:8px;color:var(--muted);">Parlays count using their combined odds — the real, correctly-compounded probability of every leg hitting together.</div>
         </div>
       </details>
@@ -2676,6 +2714,9 @@ function renderLeaderboard(){
  const cls = r.rating>RATING_BASE?'pos':r.rating<RATING_BASE?'neg':'neu';
  const diff = r.rating-RATING_BASE;
  const diffSign = diff>=0?'+':'';
+ const chalkHtml = r.chalkKills>0
+ ? `<div class="chalk-kill-tag">⚠️ ${r.chalkKills} Chalk Kill${r.chalkKills!==1?'s':''} · ${fmt(r.chalkKillCost)} on the line</div>`
+        : '';
  return `<div class="lb-card ${cls}">
           <div class="lb-rank ${rankCls}">#${i+1}</div>
           <div class="lb-name">${esc(r.name)}</div>
@@ -2683,6 +2724,7 @@ function renderLeaderboard(){
             <div class="lb-stat"><div class="lb-stat-lbl">Rating</div><div class="lb-stat-val" style="font-size:2.1rem;">${r.rating}</div></div>
           </div>
           <div class="gs-tier ${cls}">${diffSign}${diff} from start</div>
+ ${chalkHtml}
         </div>`;
         }).join('')}
       </div>`;
@@ -2797,6 +2839,15 @@ function renderLeaderboard(){
     });
  const sealer = Object.entries(sealCount).sort((a,b)=>b[1]-a[1])[0]||null;
 
+    // 7. Goldberg – most Chalk Kills: losses at -300 or shorter (≥75% implied win%),
+    // the betting equivalent of an undefeated favorite dropping the title.
+ const chalkCount = {}, chalkCost = {};
+ allBets.filter(isChalkKill).forEach(b=>{
+ chalkCount[b.person] = (chalkCount[b.person]||0)+1;
+ chalkCost[b.person]  = (chalkCost[b.person]||0)+(parseFloat(b.amount)||0);
+    });
+ const goldberg = Object.entries(chalkCount).sort((a,b)=>b[1]-a[1])[0]||null;
+
  function aCard(cls,icon,title,sub,name,stat){
  const body = name
         ? `<div class="award-champ">${esc(name)}</div>`
@@ -2836,6 +2887,10 @@ function renderLeaderboard(){
  ${aCard('award-blue','','Shawn Michaels Title','"Mr. WrestleMania"',
  sealer?.[0]||null,
  sealer ? `${sealer[1]} ladder${sealer[1]!==1?'s':''} sealed · ${fmt(sealTotal[sealer[0]]||0)} total` : 'No ladders sealed yet'
+        )}
+ ${aCard('award-orange','⚠️','Goldberg Title','"Even Da Man Falls Sometimes"',
+ goldberg?.[0]||null,
+ goldberg ? `${goldberg[1]} Chalk Kill${goldberg[1]!==1?'s':''} (-300 or shorter) · ${fmt(chalkCost[goldberg[0]]||0)} on the line` : 'No chalk kills yet'
         )}
       </div>`;
   }

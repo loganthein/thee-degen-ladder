@@ -1551,6 +1551,15 @@ function getBetStatus(pick, s, legGame){
   if(!s||!pick) return null;
   const scheduled = s.statusName==='STATUS_SCHEDULED';
   const p = pick.toLowerCase().trim();
+  // A pick can mention a team only incidentally — a player tagged with their team in
+  // parentheses ("Evan Medders (AFA) Anytime TD Scorer") — or share the word "over/under"
+  // with a team total ("Justin Jefferson Over 90.5 Receiving Yards") without being one.
+  // Only getPlayerPropStatus (box-score aware) can correctly grade these; if the generic
+  // team-name/over-under matching below ran on them anyway, it'd silently grade a player
+  // prop against the GAME's score. Bail out here instead — callers already fall back to
+  // this function only when the dedicated prop resolver couldn't determine a status, and
+  // "can't tell yet" (null) is correct there, not a wrong answer dressed up as a real one.
+  if(/\b(anytime|yards?|yds?|touchdown|reception|rebound|assist|steal|rbi|home\s*run|total\s*base|earned\s*run|strikeout|shots?\s*on\s*goal)\b/.test(p)) return null;
   const hs = parseInt(s.homeScore)||0;
   const as = parseInt(s.awayScore)||0;
   const tot = hs+as;

@@ -461,6 +461,7 @@ header{border-bottom:1px solid var(--border);padding:0 2rem;display:flex;align-i
 .gs-tier.neu{background:var(--surface2);color:var(--muted);border:1px solid var(--border);}
 .gs-tier.neg{background:var(--surface-red);color:var(--red);border:1px solid var(--border-red);}
 .chalk-kill-tag{margin-top:8px;padding:4px 9px;border-radius:7px;background:var(--surface-red);border:1px solid var(--border-red);color:var(--red);font-family:'DM Mono',monospace;font-size:.62rem;font-weight:700;}
+.chalk-seal-tag{margin-top:8px;padding:4px 9px;border-radius:7px;background:var(--surface-green);border:1px solid var(--border-green);color:var(--green);font-family:'DM Mono',monospace;font-size:.62rem;font-weight:700;}
 
 /* ── STANDINGS TABLE ── */
 .standings-wrap{background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;margin-bottom:1.5rem;}
@@ -2518,8 +2519,15 @@ function impliedProbToOdds(prob){
 //     cost-scaled penalty on top of their bet-driven rating: missing a heavy
 //     chalk is an especially bad, expensive outcome, and it should visibly
 //     cost real rating, not just sit as a number nobody sees move.
+//   • A CHALK SEAL is the mirror of that: also outside the ladder, also
+//     manually reported (count + $ amount + the odds of the favorite hit).
+//     It uses the same win formula as a real logged bet — amount-scaled,
+//     discounted by (1 − implied win%) — so hitting an obvious lock like
+//     -1800 earns almost nothing (as it should), while a closer chalk pick
+//     earns a real bump. It's never zero just because it happened off-ladder.
 const RATING_BASE = 1000, RATING_K = 20;
 const CHALK_PENALTY_MULT = 1.5;
+const CHALK_SEAL_MULT = 1.5;
 function computeRatings(){
   const curBets = window._state?.bets||[];
   const archive = window._state?.archive||[];
@@ -2548,10 +2556,14 @@ function computeRatings(){
     .map(f=>{
  const chalkKills = f.chalkKills||0, chalkCost = parseFloat(f.chalkCost)||0;
  const chalkPenalty = chalkCost>0 ? RATING_K*CHALK_PENALTY_MULT*Math.log2(1+chalkCost/5) : 0;
+ const chalkSeals = f.chalkSeals||0, chalkSealAmount = parseFloat(f.chalkSealAmount)||0;
+ const sealOdds = parseInt(f.chalkSealOdds);
+ const sealP = !isNaN(sealOdds) && sealOdds!==0 ? oddsToImpliedProb(sealOdds) : 0.5;
+ const chalkCredit = chalkSealAmount>0 ? RATING_K*CHALK_SEAL_MULT*Math.log2(1+chalkSealAmount/5)*(1-sealP) : 0;
  return {
  name:f.name,
- rating: Math.round((ratings[f.name] ?? RATING_BASE) - chalkPenalty),
- chalkKills, chalkCost,
+ rating: Math.round((ratings[f.name] ?? RATING_BASE) - chalkPenalty + chalkCredit),
+ chalkKills, chalkCost, chalkSeals, chalkSealAmount,
       };
     })
     .sort((a,b)=>b.rating-a.rating);
@@ -2700,6 +2712,7 @@ function renderLeaderboard(){
           <div class="gs-formula-row">Loss: <b>−${RATING_K} × stake weight × implied win%</b> — losing as a heavy favorite costs more.</div>
           <div class="gs-formula-row">Stake weight = <b>log2(1 + wager / $5)</b> — a bigger bet moves the needle more, on a diminishing-returns curve so one bet can't dominate forever — but a $2,000 win still swings the rating about 8.6× as much as a $5 one.</div>
           <div class="gs-formula-row"><b>Chalk Kill</b> — a separate, manually-logged event (Admin > Manage Friends tracks a running count + $ cost per person) for missing a heavy favorite outside the ladder itself. The reported $ cost applies one extra rating penalty: <b>${RATING_K}×${CHALK_PENALTY_MULT}×log2(1+cost/5)</b> — scales with the money, same shape as every other penalty here, applied to whoever's $ cost is reported, whenever it's reported.</div>
+          <div class="gs-formula-row"><b>Chalk Seal</b> — the mirror of a Chalk Kill: hitting a heavy favorite outside the ladder (Admin > Manage Friends tracks a running count + $ amount + the odds). It earns a credit using the same win math as a real bet: <b>${RATING_K}×${CHALK_SEAL_MULT}×log2(1+amount/5)×(1−implied win%)</b> — so it's never zero, but an obvious lock (say, -1800) earns next to nothing, same as it would if it'd been logged as a real bet.</div>
           <div class="gs-formula-row" style="margin-top:8px;color:var(--muted);">Parlays count using their combined odds — the real, correctly-compounded probability of every leg hitting together.</div>
         </div>
       </details>
@@ -2712,6 +2725,9 @@ function renderLeaderboard(){
  const chalkHtml = r.chalkKills>0
  ? `<div class="chalk-kill-tag">⚠️ ${r.chalkKills} Chalk Kill${r.chalkKills!==1?'s':''} · ${fmt(r.chalkCost)} on the line</div>`
         : '';
+ const chalkSealHtml = r.chalkSeals>0
+ ? `<div class="chalk-seal-tag">✅ ${r.chalkSeals} Chalk Seal${r.chalkSeals!==1?'s':''} · ${fmt(r.chalkSealAmount)} banked</div>`
+        : '';
  return `<div class="lb-card ${cls}">
           <div class="lb-rank ${rankCls}">#${i+1}</div>
           <div class="lb-name">${esc(r.name)}</div>
@@ -2720,6 +2736,7 @@ function renderLeaderboard(){
           </div>
           <div class="gs-tier ${cls}">${diffSign}${diff} from start</div>
  ${chalkHtml}
+ ${chalkSealHtml}
         </div>`;
         }).join('')}
       </div>`;
@@ -3406,13 +3423,19 @@ function renderAdminFriends(){
         <input type="number" min="0" step="1" value="${fr.chalkKills||0}" style="width:60px;padding:6px 9px;font-size:.8rem;" onchange="updateChalk('${fr.id}','chalkKills',this.value)">
         <label style="font-size:.68rem;color:var(--muted);white-space:nowrap;">Cost $</label>
         <input type="number" min="0" step="0.01" value="${fr.chalkCost||0}" style="width:85px;padding:6px 9px;font-size:.8rem;" onchange="updateChalk('${fr.id}','chalkCost',this.value)">
+        <label style="font-size:.68rem;color:var(--muted);white-space:nowrap;">Chalk Seals #</label>
+        <input type="number" min="0" step="1" value="${fr.chalkSeals||0}" style="width:60px;padding:6px 9px;font-size:.8rem;" onchange="updateChalk('${fr.id}','chalkSeals',this.value)">
+        <label style="font-size:.68rem;color:var(--muted);white-space:nowrap;">Stake $</label>
+        <input type="number" min="0" step="0.01" value="${fr.chalkSealAmount||0}" style="width:85px;padding:6px 9px;font-size:.8rem;" onchange="updateChalk('${fr.id}','chalkSealAmount',this.value)">
+        <label style="font-size:.68rem;color:var(--muted);white-space:nowrap;">Odds</label>
+        <input type="number" step="1" value="${fr.chalkSealOdds||''}" placeholder="-1800" style="width:70px;padding:6px 9px;font-size:.8rem;" onchange="updateChalk('${fr.id}','chalkSealOdds',this.value)">
       </div>
       <button class="btn btn-danger btn-sm" onclick="removeFriend('${fr.id}')">Remove</button>
     </div>`).join('')
     :'<div style="color:var(--muted);font-size:.84rem;margin-bottom:.5rem;">No friends added yet.</div>';
 }
 async function updateChalk(friendId, field, value){
-  const n = field==='chalkKills' ? parseInt(value)||0 : parseFloat(value)||0;
+  const n = (field==='chalkKills'||field==='chalkSeals'||field==='chalkSealOdds') ? parseInt(value)||0 : parseFloat(value)||0;
   await window.db_updateFriend(friendId, { [field]: n });
 }
 async function uploadFriendAvatar(friendId, inputEl){
